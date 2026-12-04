@@ -22,6 +22,9 @@ from scipy import interpolate
 from eat.io   import hops, util
 from eat.hops import util as hu
 
+import itertools
+boundary = 19
+
 #==============================================================================
 # Helper functions
 
@@ -67,8 +70,10 @@ def load(file, cf=None):
     hu.flip(a, flipidx)
 
     # Apply row filtering
-    a = a[a.snr > 50]
+    a = a[a.snr > args.threshold]
     a = a[a.baseline.str.contains(args.reference)] # must contain ALMA (or ref station)
+    if args.rem is not None:
+        a = a[a.baseline.str[1].isin(set(args.rem))] # must by in REM station list if defined
     if not args.keep_cross:
         a = a[~a.polarization.isin({'RL', 'LR', 'XY', 'YX'})]
     a = a.reset_index(drop=True)
@@ -115,7 +120,7 @@ def load(file, cf=None):
     df.columns = [ref_freq2code[freq] for freq in ref_fedge] 
 
     # add metadata from a to df
-    extractcols = ['polarization', 'baseline', 'quality', 'snr', 'resid_phas', 'd_nu'] # metadata cols to extract from DataFrame a
+    extractcols = ['datetime', 'polarization', 'baseline', 'quality', 'snr', 'resid_phas', 'd_nu'] # metadata cols to extract from DataFrame a
     return pd.concat([a[extractcols], df], axis=1)
 
 
@@ -161,14 +166,25 @@ def derivative(y, dx=1.0):
                            np.reshape(m1, (-1,1))),
                           axis=1) / dx
 
-def mkcf(baselines, code, data, chans):
-    sites = [b[1] for b in baselines]
-    # chans = string.ascii_letters[:data.shape[1]]
-    return ["""if station {}
-  {} {}
-    {}
-""".format(s, code, chans, " ".join(["{:.6f}".format(p) for p in -data[i,:]]))
-            for i, s in enumerate(sites)]
+def mkcf(index, code, data, chans, segmented=False):
+    if segmented:
+        return ["""if station {} and scan {} to {}
+      {} {}
+        {}
+    """.format(
+            bl[1],
+            util.dt2tt(start),
+            util.dt2tt(stop),
+            code, chans,
+            " ".join("{:.6f}".format(p) for p in -data[i, :])
+        )
+        for i, (bl, start, stop) in enumerate(index)]
+    else:
+        return ["""if station {}
+      {} {}
+        {}
+    """.format(bl[1], code, chans, " ".join(["{:.6f}".format(p) for p in -data[i,:]]))
+        for i, bl in enumerate(index)]
 
 def mkcsv(baselines, data, file):
     out = pd.DataFrame(data)
@@ -226,6 +242,10 @@ parser.add_argument("-g", "--graph",        default=False, action="store_true",
                     help="graphic output")
 parser.add_argument("-r", "--reference", default='A',
                     help="use a different reference antenna from ALMA")
+parser.add_argument("-s", "--segmented", default=False, action="store_true",
+                    help="calculate pcal segmented by daily breaks and hops.util.restarts")
+parser.add_argument("-m", "--rem", default=None, help="REM stations to produce pcal, no spaces (default is all)")
+parser.add_argument('-t', '--threshold', help='SNR cutoff threshold for fringes', type=float, default=50)
 parser.add_argument("-x", "--keep-cross", default=False, action="store_true",
                     help="keep cross hands")
 parser.add_argument('-cf', '--controlfile', help='use control file (for defined chan_ids)', default=None)
@@ -245,8 +265,24 @@ if args.datadir is not None:
     hu.set_datadir(args.datadir)
 
 df = load(args.filename, cf=args.controlfile)
-rr = df[df.polarization.str[1] == 'R'] # support mixed products: RR, XR, YR
-ll = df[df.polarization.str[1] == 'L']
+
+if args.segmented:
+    t0 = df.datetime.min()
+    t1 = df.datetime.max()
+    start = datetime.datetime(t0.year, t0.month, t0.day, boundary) - int(t0.hour < boundary) * pd.DateOffset(1)
+    stop  = datetime.datetime(t1.year, t1.month, t1.day, boundary) + int(t1.hour > boundary) * pd.DateOffset(1)
+    drange = list(pd.date_range(start, stop))
+
+    g = df.groupby('baseline')
+    for (bl, rows) in g:
+        tsbounds = sorted(set(itertools.chain(drange, hu.restarts.get(bl[1], [])))) # add restarts for REM station
+        df.loc[rows.index, 'segment'] = list(pd.cut(rows.datetime, tsbounds, right=False, labels=None))
+
+    df['start'] = df.segment.apply(lambda x: x.left)
+    df['stop'] = df.segment.apply(lambda x: x.right)
+
+rr = df[df.polarization.str[1].isin({'R', 'Y'})] # support mixed products: RR, XR, YR
+ll = df[df.polarization.str[1].isin({'L', 'X'})] # also support linear REM station (HOPS uses L/X and R/Y interchangeably)
 
 # nchan = string.ascii_letters.find(df.columns[-1]) + 1
 # chans = list(string.ascii_letters[:nchan])
@@ -261,9 +297,10 @@ chanstr = ''.join(chans)
 # https://github.com/pandas-dev/pandas/issues/43701
 # here we could replace "mean" with "sum" -- which for some reason still works
 # but since groupby operations on complex values are so common, may want to simply revert pandas
-pcf   = df.groupby('baseline')[chans].sum(numeric_only=False).apply(np.angle, deg=True)
-pcr   = rr.groupby('baseline')[chans].sum(numeric_only=False).apply(np.angle, deg=True)
-pcl   = ll.groupby('baseline')[chans].sum(numeric_only=False).apply(np.angle, deg=True)
+keys = ['baseline', 'start', 'stop'] if args.segmented else 'baseline'
+pcf   = df.groupby(keys)[chans].sum(numeric_only=False).apply(np.angle, deg=True)
+pcr   = rr.groupby(keys)[chans].sum(numeric_only=False).apply(np.angle, deg=True)
+pcl   = ll.groupby(keys)[chans].sum(numeric_only=False).apply(np.angle, deg=True)
 
 pcf[:] = fix_nan_v2(pcf.apply(unwrap, axis=1).apply(offset, axis=1).to_numpy(copy=True))
 pcr[:] = fix_nan_v2(pcr.apply(unwrap, axis=1).apply(offset, axis=1).to_numpy(copy=True))
@@ -284,12 +321,12 @@ if args.controlcodes:
         f = args.outfile[0]
     f.write("* {}\n\n".format(statline))
     if args.average:
-        f.write("\n".join(mkcf(pcf.index.values, "pc_phases", pcf.values, chanstr) +
-                          mkcf(pcf.index.values, "delay_offs",  delays, chanstr)))
+        f.write("\n".join(mkcf(pcf.index, "pc_phases", pcf.values, chanstr, args.segmented) +
+                          mkcf(pcf.index, "delay_offs",  delays, chanstr, args.segmented)))
     else:
-        f.write("\n".join(mkcf(pcr.index.values, "pc_phases_r", pcr.values, chanstr) +
-                          mkcf(pcl.index.values, "pc_phases_l", pcl.values, chanstr) +
-                          mkcf(pcf.index.values, "delay_offs",  delays, chanstr)))
+        f.write("\n".join(mkcf(pcr.index, "pc_phases_r", pcr.values, chanstr, args.segmented) +
+                          mkcf(pcl.index, "pc_phases_l", pcl.values, chanstr, args.segmented) +
+                          mkcf(pcf.index, "delay_offs",  delays, chanstr, args.segmented)))
     if need_open_close:
         f.close()
 else:
@@ -318,11 +355,11 @@ else:
             mkcsv(b[k[i]], v[k[i]], f)
 
 if args.graph:
-    k = pcf.index.values
-    mkplot(pcf.index.values, pcf.values, slopes,      "pc_phase_f.pdf")
+    mkplot(pcf.index, pcf.values, slopes, "pc_phase_f.pdf")
 
-    i = [np.where(k == b)[0][0] for b in pcr.index.values]
-    mkplot(pcr.index.values, pcr.values, slopes[i,:], "pc_phase_r.pdf")
+    i = pcf.index.get_indexer(pcr.index)
+    mkplot(pcr.index, pcr.values, slopes[i, :], "pc_phase_r.pdf")
 
-    i = [np.where(k == b)[0][0] for b in pcl.index.values]
-    mkplot(pcl.index.values, pcl.values, slopes[i,:], "pc_phase_l.pdf")
+    i = pcf.index.get_indexer(pcl.index)
+    mkplot(pcl.index, pcl.values, slopes[i, :], "pc_phase_l.pdf")
+
