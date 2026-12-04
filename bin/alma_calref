@@ -1,0 +1,83 @@
+#!/usr/bin/env python
+
+# measure and correct for R-L delays of reference antenna (usually ALMA)
+# 2026-11-07 Lindy Blackburn
+
+from eat.io import hops, util
+from eat.hops import util as hu
+import pandas as pd
+import numpy as np
+import sys
+import argparse
+import os
+import datetime
+import pwd
+
+# logging
+statline = '[%s] %s@%s:%s$ %s' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), pwd.getpwuid(os.getuid())[0], os.uname()[1], os.getcwd(), ' '.join(sys.argv))
+
+parser = argparse.ArgumentParser()
+parser.add_argument('filename', help='alist txt file')
+parser.add_argument('-r', '--reference', help='reference station', default='A')
+parser.add_argument('-t', '--threshold', help='SNR cutoff threshold for fringes', type=float, default=50)
+parser.add_argument('-o', '--outfile', help='output filename', type=str, default=None)
+args = parser.parse_args()
+
+# just pull the restarts for the reference antenna
+restarts = {k:v for (k, v) in hu.restarts.items() if k == args.reference}
+
+# read alist file (autodetect version 5 or 6)
+a = util.noauto(hops.read_alist(args.filename))
+
+# try to get the total maximum number of channels for lexical channel labels (hu.doff2cf)
+nchan = a.freq_code.str[1:].astype(int).max()
+
+b = a[(a.snr > args.threshold) & a.baseline.str.contains(args.reference) & ~a.baseline.str.contains('N')].copy()
+
+# mixed-pol is not treated specially here
+b['polarization'] = b.polarization.map({'LL':'LL', 'LR':'LR', 'RL':'RL', 'RR':'RR',
+                                        'XL':'LL', 'YL':'RL', 'XR':'LR', 'YR':'RR'})
+
+p, stats = hu.rl_segmented(b, site=args.reference, restarts=restarts, add_values=['sbdelay', 'sbd_err'])
+stats = []
+stats.append(p.groupby(['start', 'stop', 'site']).apply(lambda df:
+    pd.Series(hu.wavg(df.mbd_unwrap.L - (df.sbdelay.L + df.sbdelay.R) / 2., df.LR_err, col=['mbdl']))))
+stats.append(p.groupby(['start', 'stop', 'site']).apply(lambda df:
+    pd.Series(hu.wavg(df.mbd_unwrap.R - (df.sbdelay.L + df.sbdelay.R) / 2., df.LR_err, col=['mbdr']))))
+stats.append(p.groupby(['start', 'stop', 'site']).apply(lambda df:
+    pd.Series(hu.wavg(df.sbdelay.L - (df.sbdelay.L + df.sbdelay.R) / 2., df.LR_err, col=['sbdl']))))
+stats.append(p.groupby(['start', 'stop', 'site']).apply(lambda df:
+    pd.Series(hu.wavg(df.sbdelay.R - (df.sbdelay.L + df.sbdelay.R) / 2., df.LR_err, col=['sbdr']))))
+stats_combined = pd.concat(stats, axis=1).reset_index()
+
+def mkcf(row, nchan=32, codes=None):
+    import datetime
+    fmt = "%Y-%m-%d %H:%M:%S"
+    onesec = datetime.timedelta(seconds=1)
+    # some padding on start and stop times
+    start_tt = util.dt2tt(datetime.datetime.strptime(str(row.start), fmt) - onesec)
+    stop_tt =  util.dt2tt(datetime.datetime.strptime(str(row.stop), fmt) + onesec)
+    if codes is None:
+        codes = ''.join(hu.lex[:nchan])
+    cf = """
+if station %s and scan %s to %s
+    delay_offs_l %s %s
+    delay_offs_r %s %s
+    pc_delay_l %.4f
+    pc_delay_r %.4f
+""" % (row.site, start_tt, stop_tt,
+       codes, ' '.join(["%.4f" % (-1e3*row.mbdl)] * nchan),
+       codes, ' '.join(["%.4f" % (-1e3*row.mbdr)] * nchan),
+       -1e3*row.sbdl,
+       -1e3*row.sbdr)
+    return cf
+
+if args.outfile == None:
+    out = sys.stdout
+else:
+    out = open(args.outfile, 'w')
+
+out.write('* ' + statline + '\n')
+cflines = stats_combined.apply(mkcf, axis=1)
+out.write(''.join(cflines))
+
