@@ -15,7 +15,9 @@ statline = '[%s] %s@%s:%s$ %s' % (datetime.datetime.now().strftime('%Y-%m-%d %H:
 print('* ' + statline)
 
 p = hu.params(sys.argv[1], quiet=True)
-fcenter = (min(p.fedge) + max(p.fedge + p.bw)) / 2.0
+# fcenter = (min(p.fedge) + max(p.fedge + p.bw)) / 2.0
+i = (len(p.fedge)-1) // 2 # central channel index
+fcenter = (p.fedge[i] + p.bw[i] / 2.0)
 print('\n* ref_freq ' + str(p.ref_freq) + ' * original from fringe file')
 print('ref_freq ' + str(fcenter) + ' * band center')
 print('\nchan_ids ' + ''.join(p.code))
