@@ -95,12 +95,13 @@ sys_cross = 20e-6 # 20 ps on cross hand delay
 # restart of backend system -- note application is not currently band-specific
 restarts = {'X':[util.tt2dt(d, year=2017) for d in ['101-003000']]  # clear R-L delay break in lo+hi band between 101-0013 and 101-0032
               + [util.tt2dt(d, year=2021) for d in ['105-045500']], # clear R-L delay break in b3+b4 band between 105-0448 and 105-0456
-            'S':[util.tt2dt(d, year=2018) for d in ['111-061900', '117-050000']], # intentional R/L flip before 111-0620, clear R-L delay break in b1+b2+b3+b4 band between 117-0446 and 117-0517
+            'S':[util.tt2dt(d, year=2018) for d in ['111-061900', '117-050000']] # intentional R/L flip before 111-0620, clear R-L delay break in b1+b2+b3+b4 band between 117-0446 and 117-0517
+              + [util.tt2dt(d, year=2026) for d in []], # cross delay breaks before 121-0319, 121-0419, 121-0426, 121-0439, 121-0444, 
             'P':[util.tt2dt(d, year=2021) for d in ['107-232500']]  # probable R-L delay break in b3+b4 band between 108-0436 and 108-0452
               + [util.tt2dt(d, year=2022) for d in ['078-121000']], # probable jump in R-L in b3 between 078-1203 and 078-1211
             'N':[util.tt2dt(d, year=2022) for d in ['086-031500']], # should double check NOEMA
             'K':[util.tt2dt(d, year=2022) for d in ['078-062400']], # small R-L jump in b4 between 078-0616 and 078-0625
-            # 'A':[util.tt2dt(d, year=2022) for d in ['079-180000', '086-080000']]  # X-Y delay jumps in ALMA in mixed-pol (not currently calibrated) b1+b2
+            'A':[util.tt2dt(d, year=2022) for d in ['079-180000', '086-080000']]  # X-Y delay jumps in ALMA in mixed-pol (not currently calibrated) b1+b2
 }
 
 def getpolarization(f):
@@ -1194,7 +1195,8 @@ if station %s and scan %s * from %s per %.1f s
 # return model of station delays and rates
 # add additional columns with closed delay and rate model
 # assume R-L has been delay corrected by default
-def closefringe(a, fit_crossdelay=False):
+# return_model will return station model
+def closefringe(a, fit_crossdelay=False, return_model=False):
 
     # fill in required columns if needed
     if 'mbd_unwrap' not in a.columns:
@@ -1216,6 +1218,9 @@ def closefringe(a, fit_crossdelay=False):
     # similar for individual feeds when requested (fit_crossdelay)
     feeds = set(itertools.chain(*(zip(c, d) for (c, d) in zip(a.baseline, a.polarization))))
     ifeed = {f:i for i, f in enumerate(feeds)}
+
+    if return_model:
+        model_rows = []
 
     # indices for unique dishes/dishes
     if(fit_crossdelay):
@@ -1242,8 +1247,7 @@ def closefringe(a, fit_crossdelay=False):
         # f_scale will be the deviation [in sigma] where the loss function kicks in
         # it should be a function of the SNR of the detection ideally..
         # but it looks like scipy just supports a single float
-        # we have some extra parameters here if not fitting crosspol delay, which is fine
-        ret = least_squares(errfunc, np.zeros(len(feeds)),
+        ret = least_squares(errfunc, np.zeros(len(feeds) if fit_crossdelay else len(dishes)),
                                 args=(b.idelay0, b.idelay1, b.mbd_unwrap, b.mbd_err),
                                 loss='soft_l1', f_scale=8, verbose=0, max_nfev=5000)
         fit_mbd = ret.x
@@ -1457,7 +1461,11 @@ def wavg(x, sigma=1., col=None, w=None, robust=10.):
         from collections import OrderedDict
         return OrderedDict(zip(col, return_cols[:len(col)]))
 
-def rl_segmented(a, site, restarts={}, boundary=19,
+# restarts[site] = [pd.Timestamp list of clock resets]
+# assume additional clock reset at 19:00 UT for all sites = boundary [h]
+# boundary: if None, the full time range is used as a single segment
+# add_values: include extra values in pivot table output
+def rl_segmented(a, site, restarts={}, boundary=19, add_values = [],
                  index="ref_freq expt_no scan_id scan_no source timetag baseline".split()):
     import pandas as pd
     # calibration R-L delay difference at [rem] site using other sites as REF
@@ -1480,9 +1488,12 @@ def rl_segmented(a, site, restarts={}, boundary=19,
     index = [col for col in index if col in b.columns]
     t0 = b.datetime.min()
     t1 = b.datetime.max()
-    start = datetime.datetime(t0.year, t0.month, t0.day, boundary) - int(t0.hour < boundary) * pd.DateOffset(1)
-    stop  = datetime.datetime(t1.year, t1.month, t1.day, boundary) + int(t1.hour > boundary) * pd.DateOffset(1)
-    drange = list(pd.date_range(start, stop))
+    if boundary is not None:
+        start = datetime.datetime(t0.year, t0.month, t0.day, boundary) - int(t0.hour < boundary) * pd.DateOffset(1)
+        stop  = datetime.datetime(t1.year, t1.month, t1.day, boundary) + int(t1.hour > boundary) * pd.DateOffset(1)
+        drange = list(pd.date_range(start, stop))
+    else:
+        drange = [t0, t1 + pd.Timedelta('1s')]
     # segments for baseline, adding in any known restarts for either site
     tsbounds = sorted(drange + restarts.get(site, []))
     # leaving this as CategoryIndex (no "get_values") results in slow pivot_table
@@ -1500,7 +1511,7 @@ def rl_segmented(a, site, restarts={}, boundary=19,
     b['ref_pol'] = b.polarization.str.get(0)
     b['rem_pol'] = b.polarization.str.get(1)
     p = b.pivot_table(aggfunc='first', index=['start', 'stop', 'site'] + index + ['ref_pol'],
-                      columns='rem_pol', values=['mbd_unwrap', 'mbd_err', 'snr']).dropna()
+                      columns='rem_pol', values=['mbd_unwrap', 'mbd_err', 'snr'] + add_values).dropna()
     p.reset_index(index + ['ref_pol'], inplace=True)
     p['LR'] = p.mbd_unwrap.R - p.mbd_unwrap.L
     p['snr_R'] = p.snr.R
