@@ -17,6 +17,7 @@ import re
 import shutil
 import sys
 import logging
+import glob
 
 # Configure logging
 logging.basicConfig(level=logging.INFO,
@@ -66,14 +67,16 @@ def walk_files(root):
     Recursively yield all non-directory entries under `root`, in arbitrary order.
 
     Args:
-        root (str): The directory to walk.
+        root (str): Directory path, optionally containing glob wildcards.
 
     Yields:
         str: The full path of each entry.
     """
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-        for name in filenames:
-            yield os.path.join(dirpath, name)
+    for path in glob.glob(root):
+        if os.path.isdir(path):
+            for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
+                for name in filenames:
+                    yield os.path.join(dirpath, name)
 
 
 def replace_last(scandir, old, new):
@@ -121,9 +124,10 @@ def main():
         prev_src_scan_dir = None
         base_dir = os.path.join(srcdir, corrdir)
 
-        if not os.path.isdir(base_dir):
-            logging.warning(f"find: '{base_dir}': No such file or directory")
-            continue
+        # need to remove this check in case of WILDCARDS in CORRDAT or SRCDIR
+        # if not os.path.isdir(base_dir):
+        #     logging.warning(f"find: '{base_dir}': No such file or directory")
+        #     continue
 
         for root_file in walk_files(base_dir):
             basename = os.path.basename(root_file)
