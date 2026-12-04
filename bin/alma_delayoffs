@@ -22,11 +22,6 @@ sys_fac = 1.0 # systematic factor on thermal delay error
 sys_par = 2e-6 # 2 ps on fringe delay
 sys_cross = 20e-6 # 20 ps on cross hand delay
 
-# special segments list of restarts in days since year
-# restarts = {'X':map(util.tt2dt, ['101-003000'])} # just before M87 scan
-#restarts = hu.restarts_2018
-restarts = hu.restarts
-
 parser = argparse.ArgumentParser()
 parser.add_argument('filename', help='alist txt file')
 parser.add_argument('-n', '--nchan', help='number of channels', nargs='?', type=int, default=32)
@@ -40,6 +35,12 @@ parser.add_argument('-p', '--refpol', help='reference polarization', default='L'
 parser.add_argument('-m', '--mixed', help='handle and average ALMA mixed pol (ALMA must be first station)', action='store_true', default=False)
 parser.add_argument('-nf', '--no-fix', help='do not apply alist fixes', action="store_true")
 args = parser.parse_args()
+
+# special segments list of restarts in days since year
+# restarts = {'X':map(util.tt2dt, ['101-003000'])} # just before M87 scan
+#restarts = hu.restarts_2018
+# we remove reference here because we assume it has been precalibrated in stage 1
+restarts = {k:v for (k, v) in hu.restarts.items() if k != args.reference}
 
 # read alist file (autodetect version 5 or 6)
 a = util.noauto(hops.read_alist(args.filename))
