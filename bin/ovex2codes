@@ -6,8 +6,11 @@
 import sys
 import re
 
-filename = sys.argv[1]
+filenames = sys.argv[1:]
+
+ovlist = [open(f).read() for f in sys.argv[1:]]
 
 pat = 'def .+?site_name = (\w+);.+?site_ID = (\w+);.+?mk4_site_ID = (\w);.+?enddef;'
-a = re.findall(pat, open(filename).read(), flags=re.DOTALL)
+a = re.findall(pat, '\n'.join(ovlist), flags=re.DOTALL)
+
 print("\n".join(sorted(" ".join(b[::-1]) for b in a)))
