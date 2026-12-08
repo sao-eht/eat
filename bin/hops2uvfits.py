@@ -65,8 +65,8 @@ srcnamedict['1921-293'] = 'J1924-2914'
 bluvfits_pattern = '_baseline.uvfits' # per-baseline uvfits filename pattern
 scanuvfits_pattern = 'merged_all_baselines.uvfits' # scan uvfits filename pattern
 
-# conversion table for re-labelling XY => LR
-polconv_hack_table = str.maketrans('XY', 'LR')
+# conversion table for re-labelling XY => RL
+polconv_hack_table = str.maketrans('XY', 'RL')
 
 # logging format shared by the main process and every worker process (via the
 # centralized queue below). The log output is identical to that of the sequential
