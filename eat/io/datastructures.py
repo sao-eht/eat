@@ -171,6 +171,10 @@ class Obs_info(object):
         Number of frequency channels.
     scan_array : array-like
         Array containing scan information for the observation.
+    polbasis : str or None, optional
+        POLBASIS header value ('MIXEDPOL' or 'CIRCPOL'; see eat.io.polbasis). None if unknown.
+    polmap : str or None, optional
+        POLMAP header value, e.g. 'XY->RL', or 'NONE' for CIRCPOL. None if unknown.
     Attributes
     ----------
     src : str
@@ -191,8 +195,12 @@ class Obs_info(object):
         Number of channels.
     scans : array-like
         Scan information array.
+    polbasis : str or None
+        POLBASIS header value.
+    polmap : str or None
+        POLMAP header value.
     """
-    def __init__(self, src, ra, dec, ref_freq, ch_bw, ch_spacing, ch_1, nchan, scan_array):
+    def __init__(self, src, ra, dec, ref_freq, ch_bw, ch_spacing, ch_1, nchan, scan_array, polbasis=None, polmap=None):
         self.src = src
         self.ra = ra
         self.dec = dec
@@ -202,6 +210,8 @@ class Obs_info(object):
         self.ch_1 = ch_1
         self.nchan = nchan
         self.scans = scan_array
+        self.polbasis = polbasis
+        self.polmap = polmap
 
 class Antenna_info(object):
     """

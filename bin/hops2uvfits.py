@@ -22,6 +22,7 @@ import astropy.time as at
 from astropy.time import Time
 import numpy as np
 from eat.io import mk4
+from eat.io.polbasis import MIXEDPOL, CIRCPOL, NO_POLMAP, polmap_from_table, read_polbasis, write_polbasis, merge_polbasis
 
 # Filename pattern for fringefiles -- baseline.freqgroup.index.rootcode
 FRINGEFILE_PATTERN = re.compile(r"^[A-Za-z0-9]{2}\.[^.]+\.\d+\.[A-Za-z0-9]{6}$")
@@ -67,6 +68,8 @@ scanuvfits_pattern = 'merged_all_baselines.uvfits' # scan uvfits filename patter
 
 # conversion table for re-labelling XY => RL
 polconv_hack_table = str.maketrans('XY', 'RL')
+# derive POLMAP value from table
+POLCONV_POLMAP = polmap_from_table(polconv_hack_table)
 
 # logging format shared by the main process and every worker process (via the
 # centralized queue below). The log output is identical to that of the sequential
@@ -207,8 +210,8 @@ class Uvfits_data(object):
         self.datatable = datatable
 
 class Obs_info(object):
-    """observing metadata """
-    def __init__(self, src, ra, dec, ref_freq, ch_bw, ch_spacing, ch_1, nchan, scan_array):
+    """observing metadata; polbasis and polmap are the POLBASIS/POLMAP header values (None if unknown)"""
+    def __init__(self, src, ra, dec, ref_freq, ch_bw, ch_spacing, ch_1, nchan, scan_array, polbasis=None, polmap=None):
         self.src =  src
         self.ra = ra
         self.dec = dec
@@ -218,6 +221,8 @@ class Obs_info(object):
         self.ch_1 = ch_1
         self.nchan = nchan
         self.scans = scan_array
+        self.polbasis = polbasis
+        self.polmap = polmap
 
 class Antenna_info(object):
     """antenna metadata """
@@ -287,6 +292,8 @@ def convert_fringefiles_to_bluvfits(scandir, rot_rate=False, rot_delay=False, re
 
         # files matching this baseline were already collected above in bl_files_by_name
         bl_flist = bl_files_by_name[baselineName]
+        # declare the set to store the codes of stations with linear feeds
+        xy_ants = set()
         logging.info(f"Converting {len(bl_flist)} fringefiles corresponding to baseline {baselineName} in scan {os.path.basename(scandir)}...")
         for index, filename in enumerate(bl_flist):
             logging.info(f"Reading fringe file {index}: {filename}")
@@ -446,14 +453,26 @@ def convert_fringefiles_to_bluvfits(scandir, rot_rate=False, rot_delay=False, re
                 channel_bw_ant1[count] = 0.5*eat.hops.util.short2int(ch.sample_rate)
                 channel_bw_ant2[count] = 0.5*eat.hops.util.short2int(ch.sample_rate)
 
-                # relabel 'XY' to 'LR' to conform to uvfits standard which does not have the facility to track polarization basis
-                channel_pol_ant1.append(fixstr(ch.refpol).translate(polconv_hack_table))
-                channel_pol_ant2.append(fixstr(ch.rempol).translate(polconv_hack_table))
+                # relabel 'XY' to 'RL' to conform to uvfits standard which cannot track polarization basis
+                refpol = fixstr(ch.refpol)
+                rempol = fixstr(ch.rempol)
+                if refpol in ('X', 'Y'):
+                    xy_ants.add(ant1)
+                if rempol in ('X', 'Y'):
+                    xy_ants.add(ant2)
+                channel_pol_ant1.append(refpol.translate(polconv_hack_table))
+                channel_pol_ant2.append(rempol.translate(polconv_hack_table))
 
                 # the channel id - not used
                 # channel_id_ant1.append(ch.ref_chan_id)
                 # channel_id_ant2.append(ch.rem_chan_id)
                 count = count + 1
+
+            # prevent flipping RL on a linear-feed station, which would reverse its XY mapping and make POLMAP wrong
+            for flip, station in ((flip_ALMA_pol, 'AA'), (flip_SPT_pol, 'SP')):
+                if flip and station in xy_ants:
+                    raise ValueError(f"Cannot flip {station} pol: it has linear feeds in {filename}, "
+                                     f"so the POLMAP header keyword ({POLCONV_POLMAP}) would be wrong for it!")
 
             channel_pol_ant1 = np.array(channel_pol_ant1)
             # channel_id_ant1= np.array(channel_id_ant1)
@@ -594,7 +613,13 @@ def convert_fringefiles_to_bluvfits(scandir, rot_rate=False, rot_delay=False, re
 
         # pack data
         scan_arr = np.array([[jd_start, jd_stop]]) # single scan info -- in JD!!
-        obsinfo = Obs_info(srcname, ra, dec, ref_freq_hops, channel_bw, channel_spacing, channel1_freq, nchan, scan_arr)
+        if xy_ants:
+            logging.debug(f"Baseline {baselineName}: linear feeds at {sorted(xy_ants)}, relabelled {POLCONV_POLMAP}")
+            polbasis, polmap = MIXEDPOL, POLCONV_POLMAP
+        else:
+            polbasis, polmap = CIRCPOL, NO_POLMAP
+        obsinfo = Obs_info(srcname, ra, dec, ref_freq_hops, channel_bw, channel_spacing, channel1_freq, nchan, scan_arr,
+                           polbasis=polbasis, polmap=polmap)
         antennainfo = Antenna_info(antnames, antnums, xyz)
 
         # recompute uv points if necessary
@@ -689,7 +714,8 @@ def load_hops_uvfits(filename):
                          scan_start + 0.5*scan_dur + refdate])
 
     scan_arr = np.array(scan_arr)
-    obsinfo = Obs_info(src, ra, dec, rf, ch_bw, ch_spacing, ch1_freq, nchan, scan_arr)
+    polbasis, polmap = read_polbasis(header)
+    obsinfo = Obs_info(src, ra, dec, rf, ch_bw, ch_spacing, ch1_freq, nchan, scan_arr, polbasis=polbasis, polmap=polmap)
 
     # Load the random group parameters and the visibility data
     # Convert uv in lightsec to lambda by multiplying by rf
@@ -942,6 +968,8 @@ def merge_hops_uvfits(fitsFiles):
     if not (ch1_freq in [obsinfo.ch_1 for obsinfo in obsinfo_list]):
         raise Exception('ch1_freq determined from merging ehtim style datatable not in any read uvfits header!')
 
+    polbasis, polmap = merge_polbasis((obsinfo.polbasis, obsinfo.polmap) for obsinfo in obsinfo_list)
+
     logging.info(f"Number of baseline files: {len(fitsFiles)}")
     logging.info(f"Source: {src}")
     logging.info(f"RA: {ra}")
@@ -949,6 +977,7 @@ def merge_hops_uvfits(fitsFiles):
     logging.info(f"Channel 1 frequency: {ch1_freq/1.e9} GHz")
     logging.info(f"Reference frequency: {ref_freq/1.e9} GHz")
     logging.info(f"Number of channels: {nchan}")
+    logging.info(f"Polarization basis: {polbasis or 'unknown'}" + (f" ({polmap})" if polbasis == MIXEDPOL else ""))
 
     # Merge scans
     scan_list = [obsinfo.scans for obsinfo in obsinfo_list]
@@ -1031,7 +1060,7 @@ def merge_hops_uvfits(fitsFiles):
         outdat[idx_anttime,0,0,idx_freq,0,j,2] = datatable_merge[vistype+'weight']
 
     # return data for saving
-    obsinfo_out = Obs_info(src, ra, dec, ref_freq, ch_bw, ch_spacing, ch1_freq, nchan, scan_arr)
+    obsinfo_out = Obs_info(src, ra, dec, ref_freq, ch_bw, ch_spacing, ch1_freq, nchan, scan_arr, polbasis=polbasis, polmap=polmap)
     antennainfo_out = Antenna_info(tnames, tnums, xyz)
     uvfitsdata_out = Uvfits_data(u,v,bls,jds, tints, outdat)
     datastruct_out = Datastruct(obsinfo_out, antennainfo_out, uvfitsdata_out)
@@ -1184,6 +1213,7 @@ def save_uvfits(datastruct, fname):
     header['PTYPE7'] = 'INTTIM'
     header['PSCAL7'] = 1.e0
     header['PZERO7'] = 0.e0
+    write_polbasis(header, datastruct.obs_info.polbasis, datastruct.obs_info.polmap)
     header['history'] = "AIPS SORT ORDER='TB'"
 
     # Save data

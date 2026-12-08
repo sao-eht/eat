@@ -15,6 +15,7 @@ from astropy.io import fits
 import datetime as datetime
 from eat.io import vex
 from eat.io.datastructures import Uvfits_data, Obs_info, Antenna_info, Datastruct
+from eat.io.polbasis import read_polbasis, write_polbasis
 import logging
 
 # Configure logging
@@ -841,6 +842,7 @@ def save_uvfits(datastruct, fname):
     header['PTYPE7'] = 'INTTIM'
     header['PSCAL7'] = 1.e0
     header['PZERO7'] = 0.e0
+    write_polbasis(header, datastruct.obs_info.polbasis, datastruct.obs_info.polmap)
     header['history'] = "AIPS SORT ORDER='TB'"
 
     # Save data
@@ -1092,7 +1094,8 @@ def load_hops_uvfits(filename):
                          scan_start + 0.5*scan_dur + refdate])
 
     scan_arr = np.array(scan_arr)
-    obsinfo = Obs_info(src, ra, dec, rf, ch_bw, ch_spacing, ch1_freq, nchan, scan_arr)
+    polbasis, polmap = read_polbasis(header)
+    obsinfo = Obs_info(src, ra, dec, rf, ch_bw, ch_spacing, ch1_freq, nchan, scan_arr, polbasis=polbasis, polmap=polmap)
 
     # Load the random group parameters and the visibility data
     # Convert uv in lightsec to lambda by multiplying by rf

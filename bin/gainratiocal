@@ -6,6 +6,7 @@ import logging
 import ehtim as eh
 from eat.postproc import polgains_cal
 from eat.postproc import utils as pputils
+from eat.io.polbasis import copy_polbasis
 
 def create_parser():
     p = argparse.ArgumentParser()
@@ -67,6 +68,8 @@ def main(args):
             # Save the calibrated UVFITS file
             output_file = os.path.join(outdir, os.path.basename(uvfits_file).replace('.uvfits', '.polcal.uvfits'))
             obscalout.save_uvfits(output_file)
+            # manually add POLBASIS and POLMAP since ehtim drops them
+            copy_polbasis(uvfits_file, output_file)
             logging.info(f"Saved calibrated file to {output_file}")
         except Exception:
             logging.exception(f"Unexpected error while processing '{uvfits_file}'")
