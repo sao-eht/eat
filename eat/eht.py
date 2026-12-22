@@ -15,7 +15,7 @@ class EHT:
             if isinstance(sites, str):
                 self.array = {d['site']: Site(d)
                               for d in reader
-                              if  d['site_id'] is not ''
+                              if  d['site_id'] != ''
                               and d['site_id'] in sites}
             else:
                 self.array = {d['site']: Site(d)
